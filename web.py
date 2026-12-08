@@ -8,6 +8,17 @@ from fastapi.staticfiles import StaticFiles
 import os
 import sys
 
+
+def configure_console_encoding(*streams):
+    """Keep Unicode node names from crashing Windows console logging."""
+    for stream in streams:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+configure_console_encoding(sys.stdout, sys.stderr)
+
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -43,4 +54,4 @@ app.include_router(api_router)
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8080)
+    uvicorn.run(app, host="127.0.0.1", port=2580)

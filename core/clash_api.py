@@ -1,5 +1,26 @@
-import aiohttp
+import asyncio
+import os
 import urllib.parse
+
+import aiohttp
+
+
+def find_clash_verge_pipe(pipe_names=None):
+    """Return Clash Verge Rev's active Mihomo production named pipe, if any."""
+    if os.name != "nt" and pipe_names is None:
+        return None
+
+    try:
+        names = pipe_names if pipe_names is not None else os.listdir("\\\\.\\pipe\\")
+    except OSError:
+        return None
+
+    prefix = "verge-mihomo-production-"
+    for name in names:
+        if name.startswith(prefix):
+            return rf"\\.\pipe\{name}"
+    return None
+
 
 class ClashController:
     def __init__(self, api_url, secret=""):
@@ -9,61 +30,68 @@ class ClashController:
             "Content-Type": "application/json"
         }
 
-    async def switch_proxy(self, selector, proxy_name):
-        """Switches the selector to the specified proxy."""
-        url = f"{self.api_url}/proxies/{urllib.parse.quote(selector)}"
-        payload = {"name": proxy_name}
+    async def _request(self, method, path, json=None):
+        """Call the HTTP controller, falling back to Clash Verge's Windows pipe."""
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.put(url, json=payload, headers=self.headers, timeout=5) as resp:
-                    if resp.status == 204:
-                        return True
-                    else:
-                        print(f"Failed to switch to {proxy_name}. Status: {resp.status}")
-                        return False
-        except Exception as e:
-            print(f"API Error switching to {proxy_name}: {e}")
-            return False
+                async with session.request(
+                    method,
+                    f"{self.api_url}{path}",
+                    json=json,
+                    headers=self.headers,
+                    timeout=5,
+                ) as response:
+                    data = await response.json() if response.status == 200 else None
+                    return response.status, data
+        except (aiohttp.ClientConnectorError, asyncio.TimeoutError) as http_error:
+            pipe = find_clash_verge_pipe()
+            if not pipe:
+                raise ConnectionError(f"无法连接 Clash 控制器 {self.api_url}") from http_error
+
+            connector = aiohttp.NamedPipeConnector(pipe)
+            async with aiohttp.ClientSession(connector=connector) as session:
+                async with session.request(
+                    method,
+                    f"http://localhost{path}",
+                    json=json,
+                    headers=self.headers,
+                    timeout=5,
+                ) as response:
+                    data = await response.json() if response.status == 200 else None
+                    return response.status, data
+
+    async def switch_proxy(self, selector, proxy_name):
+        """Switches the selector to the specified proxy."""
+        path = f"/proxies/{urllib.parse.quote(selector)}"
+        status, _ = await self._request("PUT", path, json={"name": proxy_name})
+        if status == 204:
+            return True
+        print(f"Failed to switch to {proxy_name}. Status: {status}")
+        return False
 
     async def set_mode(self, mode):
         """Sets the Clash mode (global, rule, direct)."""
-        url = f"{self.api_url}/configs"
-        payload = {"mode": mode}
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.patch(url, json=payload, headers=self.headers, timeout=5) as resp:
-                    if resp.status == 204:
-                        print(f"Successfully set mode to: {mode}")
-                        return True
-                    else:
-                        print(f"Failed to set mode logic. Status: {resp.status}")
-                        return False
-        except Exception as e:
-            print(f"API Error setting mode: {e}")
-            return False
+        status, _ = await self._request("PATCH", "/configs", json={"mode": mode})
+        if status == 204:
+            print(f"Successfully set mode to: {mode}")
+            return True
+        print(f"Failed to set mode logic. Status: {status}")
+        return False
 
     async def get_running_port(self):
         """Fetches the mixed-port or http-port from running instance."""
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.api_url}/configs", headers=self.headers) as resp:
-                    if resp.status == 200:
-                        conf = await resp.json()
-                        if conf.get('mixed-port', 0) != 0: return conf['mixed-port']
-                        if conf.get('port', 0) != 0: return conf['port']
-                        if conf.get('socks-port', 0) != 0: return conf['socks-port']
-        except Exception:
-            pass
-        return 7897 # Default fallback
-    
+        status, conf = await self._request("GET", "/configs")
+        if status != 200:
+            raise ConnectionError(f"Clash 控制器返回 HTTP {status}")
+
+        for key in ("mixed-port", "port", "socks-port"):
+            if conf.get(key, 0) != 0:
+                return conf[key]
+        raise RuntimeError("Clash 未启用 mixed-port、port 或 socks-port")
+
     async def get_proxies(self):
         """Fetches all proxies."""
-        try:
-             async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.api_url}/proxies", headers=self.headers) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        return data.get('proxies', {})
-        except Exception as e:
-            print(f"Error fetching proxies: {e}")
-            return None
+        status, data = await self._request("GET", "/proxies")
+        if status == 200:
+            return data.get('proxies', {})
+        return None
